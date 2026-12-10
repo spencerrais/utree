@@ -26,6 +26,9 @@ func TestDefaultConfigMatchesPRD(t *testing.T) {
 	if !cfg.Herdr.OpenChangesPanel {
 		t.Fatal("expected herdr open_changes_panel default true")
 	}
+	if cfg.Herdr.NameTemplate != DefaultHerdrNameTemplate {
+		t.Fatalf("expected herdr name_template auto, got %q", cfg.Herdr.NameTemplate)
+	}
 	if cfg.Session.NameTemplate != "{project}--{worktree}--{branch}" {
 		t.Fatalf("expected session template {project}--{worktree}--{branch}, got %q", cfg.Session.NameTemplate)
 	}
@@ -437,6 +440,15 @@ func TestLoadRejectsInvalidBackendAndHerdrArgv(t *testing.T) {
 			t.Fatalf("expected herdr argv validation error, got %v", err)
 		}
 	})
+
+	t.Run("invalid herdr name_template", func(t *testing.T) {
+		projectRoot := newProjectRoot(t)
+		writeFile(t, filepath.Join(projectRoot, ".utree", "config.toml"), "[herdr]\nname_template = \"{unknown}\"\n")
+		_, err := Load(projectRoot, Overrides{})
+		if err == nil || !strings.Contains(err.Error(), "herdr.name_template") {
+			t.Fatalf("expected herdr name_template validation error, got %v", err)
+		}
+	})
 }
 
 func TestApplyWorkspaceBackendOverrideWins(t *testing.T) {
@@ -458,6 +470,7 @@ func TestRenderConfigIncludesHerdrArgvWhenConfigured(t *testing.T) {
 	cfg.Workspace.Backend = BackendHerdr
 	cfg.Herdr.Argv = []string{"agy", "--new"}
 	cfg.Herdr.OpenChangesPanel = false
+	cfg.Herdr.NameTemplate = "{worktree}"
 
 	rendered, err := Render(cfg)
 	if err != nil {

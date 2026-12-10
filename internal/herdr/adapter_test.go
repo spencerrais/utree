@@ -56,37 +56,50 @@ func TestAdapterListSpacesParsesJSON(t *testing.T) {
 	})
 }
 
-func TestMatchSpacePrefersNameThenFolderAndSkipsRemoteSpaces(t *testing.T) {
+func TestMatchSpacePrefersFolderAvoidsCrossRepoNameCollisionAndSkipsRemote(t *testing.T) {
 	spaces := []Space{
-		{ID: "sp-remote", Name: "utree--feature-a", Folder: "/repo/feature-a", Machine: "vps"},
-		{ID: "sp-folder", Name: "custom-name", Folder: "/repo/feature-b/"},
-		{ID: "sp-name", Name: "utree--feature-a", Folder: "/other/path"},
+		{ID: "sp-remote", Name: "feature-a", Folder: "/repo-a/feature-a", Machine: "vps"},
+		{ID: "sp-other-repo", Name: "feature-a", Folder: "/repo-b/feature-a"},
+		{ID: "sp-renamed", Name: "custom-name", Folder: "/repo-a/feature-a/"},
+		{ID: "sp-name-only", Name: "nameless-folder", Folder: ""},
 	}
 
-	byName, ok := MatchSpace(spaces, "utree--feature-a", "/repo/feature-b")
-	if !ok || byName.ID != "sp-name" {
-		t.Fatalf("expected local name match sp-name, got %+v (%v)", byName, ok)
+	// Exact folder match wins even when another repo has a space with the same name.
+	byFolder, ok := MatchSpace(spaces, "feature-a", "/repo-a/feature-a")
+	if !ok || byFolder.ID != "sp-renamed" {
+		t.Fatalf("expected local folder match sp-renamed, got %+v (%v)", byFolder, ok)
 	}
 
-	byFolder, ok := MatchSpace(spaces, "utree--feature-b", "/repo/feature-b")
-	if !ok || byFolder.ID != "sp-folder" {
-		t.Fatalf("expected local folder match sp-folder, got %+v (%v)", byFolder, ok)
+	// Same name in a different repo folder must not collide.
+	if _, ok := MatchSpace(spaces, "feature-a", "/repo-c/feature-a"); ok {
+		t.Fatal("expected different folder not to match another repo's space by name")
 	}
 
-	if _, ok := MatchSpace([]Space{{ID: "sp-remote", Name: "utree--only-remote", Folder: "/repo/only-remote", Machine: "vps"}}, "utree--only-remote", "/repo/only-remote"); ok {
+	// Name match still works when folder is omitted or space has no folder.
+	byName, ok := MatchSpace(spaces, "nameless-folder", "/repo-c/nameless-folder")
+	if !ok || byName.ID != "sp-name-only" {
+		t.Fatalf("expected fallback name match sp-name-only, got %+v (%v)", byName, ok)
+	}
+	byNameNoFolder, ok := MatchSpace(spaces, "feature-a", "")
+	if !ok || byNameNoFolder.ID != "sp-other-repo" {
+		t.Fatalf("expected name-only lookup sp-other-repo, got %+v (%v)", byNameNoFolder, ok)
+	}
+
+	if _, ok := MatchSpace([]Space{{ID: "sp-remote", Name: "only-remote", Folder: "/repo/only-remote", Machine: "vps"}}, "only-remote", "/repo/only-remote"); ok {
 		t.Fatal("expected remote space to be skipped")
 	}
 }
 
 func TestAdapterNewSpaceConstructsCommands(t *testing.T) {
-	t.Run("focused with argv and changes panel", func(t *testing.T) {
+	t.Run("focused with argv, task, and changes panel", func(t *testing.T) {
 		runner := &recordingRunner{output: []byte(`{"space":"sp1"}`)}
 		adapter := Adapter{Run: runner.run}
 
 		err := adapter.NewSpace(NewSpaceOptions{
-			Name:             "utree--feature-a",
+			Name:             "feature-a",
 			Folder:           "/repo/feature-a",
 			Argv:             []string{"agy"},
+			Task:             "implement feature a",
 			Focus:            true,
 			OpenChangesPanel: true,
 		})
@@ -95,7 +108,7 @@ func TestAdapterNewSpaceConstructsCommands(t *testing.T) {
 		}
 
 		assertCommands(t, runner.commands, []recordedCommand{
-			{name: BinaryName, args: []string{"do", "space.new", "--name", "utree--feature-a", "--folder", "/repo/feature-a", "--argv", `["agy"]`}},
+			{name: BinaryName, args: []string{"do", "space.new", "--name", "feature-a", "--folder", "/repo/feature-a", "--argv", `["agy"]`, "--task", "implement feature a"}},
 			{name: BinaryName, args: []string{"do", "layout.select", "--stack", "panel-body", "--child", "changes"}},
 			{name: BinaryName, args: []string{"do", "layout.show", "--id", "panel"}},
 		})

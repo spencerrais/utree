@@ -314,11 +314,14 @@ func TestRunWorkspaceCommandsParseBackendOverride(t *testing.T) {
 			},
 			Execute: func(workspace.NewPlan, io.Reader, io.Writer) (bool, error) { return true, nil },
 		}}
-		if code := app.Run([]string{"new", "feature-a", "--backend", "herdr"}); code != 0 {
+		if code := app.Run([]string{"new", "feature-a", "--backend", "herdr", "--task", "implement feature"}); code != 0 {
 			t.Fatalf("expected exit 0, got %d", code)
 		}
 		if got.BackendOverride == nil || *got.BackendOverride != "herdr" {
 			t.Fatalf("expected backend override herdr, got %+v", got.BackendOverride)
+		}
+		if got.Task != "implement feature" {
+			t.Fatalf("expected task prompt, got %q", got.Task)
 		}
 	})
 

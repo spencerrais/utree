@@ -36,6 +36,7 @@ type OpenDependencies struct {
 	DetectProject  func(startDir string) (project.Project, error)
 	LoadConfig     func(projectRoot string, overrides config.Overrides) (config.Config, error)
 	Worktrees      func(dir string) ([]git.Worktree, error)
+	DefaultBranch  func(project.Project, string) (string, error)
 	ResolveBackend func(configured string) string
 }
 
@@ -74,7 +75,19 @@ func PlanOpen(startDir string, options OpenOptions, deps OpenDependencies) (Open
 	if err != nil {
 		return OpenPlan{}, err
 	}
-	sessionName, err := tmux.RenderSessionName(proj.Root, cfg.Project.Name, worktree.Name, worktree.Branch, cfg.Session.NameTemplate)
+	backend := deps.ResolveBackend(cfg.Workspace.Backend)
+	var sessionName string
+	if backend == config.BackendHerdr {
+		defaultBranch := ""
+		if deps.DefaultBranch != nil {
+			if resolved, err := deps.DefaultBranch(proj, cfg.Git.DefaultBranch); err == nil {
+				defaultBranch = resolved
+			}
+		}
+		sessionName, err = renderHerdrSpaceName(proj.Root, cfg.Project.Name, worktree.Name, worktree.Branch, defaultBranch, cfg)
+	} else {
+		sessionName, err = tmux.RenderSessionName(proj.Root, cfg.Project.Name, worktree.Name, worktree.Branch, cfg.Session.NameTemplate)
+	}
 	if err != nil {
 		return OpenPlan{}, err
 	}
@@ -85,7 +98,7 @@ func PlanOpen(startDir string, options OpenOptions, deps OpenDependencies) (Open
 		WorktreeName: worktree.Name,
 		WorktreePath: worktree.Path,
 		SessionName:  sessionName,
-		Backend:      deps.ResolveBackend(cfg.Workspace.Backend),
+		Backend:      backend,
 		Config:       cfg,
 	}, nil
 }
@@ -139,6 +152,11 @@ func withDefaultOpenDependencies(deps OpenDependencies) OpenDependencies {
 	if deps.Worktrees == nil {
 		deps.Worktrees = func(dir string) ([]git.Worktree, error) {
 			return git.Adapter{Dir: dir}.WorktreeList()
+		}
+	}
+	if deps.DefaultBranch == nil {
+		deps.DefaultBranch = func(proj project.Project, configDefaultBranch string) (string, error) {
+			return git.ResolveDefaultBranch(git.FallbackMode, git.DefaultBranchOptions{ConfigDefaultBranch: configDefaultBranch}, git.CommandBranchSource{Dir: proj.GitRoot})
 		}
 	}
 	if deps.ResolveBackend == nil {

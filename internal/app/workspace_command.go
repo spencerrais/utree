@@ -174,7 +174,7 @@ func (a App) runNew(args []string) error {
 func parseNewOptions(args []string) (workspace.NewOptions, error) {
 	var options workspace.NewOptions
 	positionals := []string{}
-	usage := "usage: ut new <name> [<branch-name>] [--base <base-branch>] [--default-branch <branch>] [--backend <auto|tmux|herdr>] [-d|--detach]"
+	usage := "usage: ut new <name> [<branch-name>] [--base <base-branch>] [--default-branch <branch>] [--backend <auto|tmux|herdr>] [-t|--task <prompt>] [-d|--detach]"
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -198,6 +198,12 @@ func parseNewOptions(args []string) (workspace.NewOptions, error) {
 				return workspace.NewOptions{}, errors.New(usage)
 			}
 			options.BackendOverride = &value
+		case "-t", "--task":
+			value, ok := nextTaskValue(args, &i)
+			if !ok {
+				return workspace.NewOptions{}, errors.New(usage)
+			}
+			options.Task = value
 		default:
 			if strings.HasPrefix(args[i], "--") {
 				return workspace.NewOptions{}, errors.New(usage)
@@ -226,6 +232,17 @@ func nextFlagValue(args []string, index *int) (string, bool) {
 	}
 	value := strings.TrimSpace(args[*index+1])
 	if value == "" || strings.HasPrefix(value, "--") {
+		return "", false
+	}
+	(*index)++
+	return value, true
+}
+func nextTaskValue(args []string, index *int) (string, bool) {
+	if *index+1 >= len(args) {
+		return "", false
+	}
+	value := strings.TrimSpace(args[*index+1])
+	if value == "" {
 		return "", false
 	}
 	(*index)++

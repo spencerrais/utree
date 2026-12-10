@@ -124,3 +124,25 @@ func getHCTerminalID(deps any) string {
 	}
 	return os.Getenv("HC_TERMINAL_ID")
 }
+
+func renderHerdrSpaceName(projectRoot string, configuredProjectName string, worktreeName string, branchName string, defaultBranch string, cfg config.Config) (string, error) {
+	template := strings.TrimSpace(cfg.Herdr.NameTemplate)
+	if template == "" || template == config.DefaultHerdrNameTemplate {
+		if isDefaultWorktree(worktreeName, branchName, defaultBranch) {
+			template = cfg.Session.NameTemplate
+		} else {
+			template = "{worktree}"
+		}
+	}
+	return tmux.RenderSessionName(projectRoot, configuredProjectName, worktreeName, branchName, template)
+}
+
+func isDefaultWorktree(worktreeName string, branchName string, defaultBranch string) bool {
+	worktreeName = strings.TrimSpace(worktreeName)
+	branchName = strings.TrimSpace(branchName)
+	defaultBranch = strings.TrimSpace(defaultBranch)
+	if defaultBranch != "" {
+		return worktreeName == defaultBranch || branchName == defaultBranch
+	}
+	return worktreeName == "main" || worktreeName == "master" || branchName == "main" || branchName == "master"
+}
