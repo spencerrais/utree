@@ -18,14 +18,19 @@ const DefaultEditorCommand = "nvim .; exec ${SHELL:-/bin/sh} -l"
 const DefaultStatusCommand = "git status; exec ${SHELL:-/bin/sh} -l"
 const SplitVertical = "vertical"
 const SplitHorizontal = "horizontal"
+const BackendAuto = "auto"
+const BackendTmux = "tmux"
+const BackendHerdr = "herdr"
 
 var sessionTemplateVariablePattern = regexp.MustCompile(`\{([^{}]+)\}`)
 
 type Config struct {
-	Project ProjectConfig
-	Git     GitConfig
-	Session SessionConfig
-	Layout  LayoutConfig
+	Project   ProjectConfig
+	Git       GitConfig
+	Workspace WorkspaceConfig
+	Session   SessionConfig
+	Layout    LayoutConfig
+	Herdr     HerdrConfig
 }
 
 type ProjectConfig struct {
@@ -34,6 +39,10 @@ type ProjectConfig struct {
 
 type GitConfig struct {
 	DefaultBranch string
+}
+
+type WorkspaceConfig struct {
+	Backend string
 }
 
 type SessionConfig struct {
@@ -55,9 +64,15 @@ type PaneConfig struct {
 	Selected bool
 }
 
+type HerdrConfig struct {
+	Argv             []string
+	OpenChangesPanel bool
+}
+
 type Overrides struct {
 	ProjectName         *string
 	GitDefaultBranch    *string
+	WorkspaceBackend    *string
 	SessionNameTemplate *string
 }
 
@@ -69,6 +84,9 @@ func Default() Config {
 		Git: GitConfig{
 			DefaultBranch: "auto",
 		},
+		Workspace: WorkspaceConfig{
+			Backend: BackendAuto,
+		},
 		Session: SessionConfig{
 			NameTemplate: DefaultSessionNameTemplate,
 		},
@@ -79,6 +97,9 @@ func Default() Config {
 					{Command: DefaultStatusCommand, Split: SplitVertical, Size: "33%"},
 				},
 			},
+		},
+		Herdr: HerdrConfig{
+			OpenChangesPanel: true,
 		},
 	}
 }
@@ -134,10 +155,16 @@ func Load(projectRoot string, overrides Overrides) (Config, error) {
 
 	applyOverrides(&cfg, overrides)
 
+	if err := ValidateBackend(cfg.Workspace.Backend); err != nil {
+		return Config{}, err
+	}
 	if err := ValidateSessionTemplate(cfg.Session.NameTemplate); err != nil {
 		return Config{}, err
 	}
 	if err := ValidateLayout(cfg.Layout.Default); err != nil {
+		return Config{}, err
+	}
+	if err := ValidateHerdr(cfg.Herdr); err != nil {
 		return Config{}, err
 	}
 
@@ -191,6 +218,22 @@ func ValidateLayout(layout DefaultLayoutConfig) error {
 	return nil
 }
 
+func ValidateBackend(backend string) error {
+	switch backend {
+	case BackendAuto, BackendTmux, BackendHerdr:
+		return nil
+	default:
+		return fmt.Errorf("workspace.backend must be %q, %q, or %q (got %q)", BackendAuto, BackendTmux, BackendHerdr, backend)
+	}
+}
+
+func ValidateHerdr(herdr HerdrConfig) error {
+	if len(herdr.Argv) > 0 && strings.TrimSpace(herdr.Argv[0]) == "" {
+		return fmt.Errorf("herdr.argv[0] must not be empty")
+	}
+	return nil
+}
+
 func ValidateSessionTemplate(template string) error {
 	matches := sessionTemplateVariablePattern.FindAllStringSubmatch(template, -1)
 	for _, match := range matches {
@@ -204,10 +247,12 @@ func ValidateSessionTemplate(template string) error {
 }
 
 type configFile struct {
-	Project *projectConfigFile `toml:"project"`
-	Git     *gitConfigFile     `toml:"git"`
-	Session *sessionConfigFile `toml:"session"`
-	Layout  *layoutConfigFile  `toml:"layout"`
+	Project   *projectConfigFile   `toml:"project"`
+	Git       *gitConfigFile       `toml:"git"`
+	Workspace *workspaceConfigFile `toml:"workspace"`
+	Session   *sessionConfigFile   `toml:"session"`
+	Layout    *layoutConfigFile    `toml:"layout"`
+	Herdr     *herdrConfigFile     `toml:"herdr"`
 }
 
 type projectConfigFile struct {
@@ -216,6 +261,10 @@ type projectConfigFile struct {
 
 type gitConfigFile struct {
 	DefaultBranch *string `toml:"default_branch"`
+}
+
+type workspaceConfigFile struct {
+	Backend *string `toml:"backend"`
 }
 
 type sessionConfigFile struct {
@@ -237,6 +286,11 @@ type paneConfigFile struct {
 	Selected *bool   `toml:"selected"`
 }
 
+type herdrConfigFile struct {
+	Argv             []string `toml:"argv,omitempty"`
+	OpenChangesPanel *bool    `toml:"open_changes_panel"`
+}
+
 func applyFileConfig(cfg *Config, fileConfig configFile) {
 	if fileConfig.Project != nil && fileConfig.Project.Name != nil {
 		cfg.Project.Name = *fileConfig.Project.Name
@@ -244,11 +298,26 @@ func applyFileConfig(cfg *Config, fileConfig configFile) {
 	if fileConfig.Git != nil && fileConfig.Git.DefaultBranch != nil {
 		cfg.Git.DefaultBranch = *fileConfig.Git.DefaultBranch
 	}
+	if fileConfig.Workspace != nil && fileConfig.Workspace.Backend != nil {
+		cfg.Workspace.Backend = strings.TrimSpace(*fileConfig.Workspace.Backend)
+	}
 	if fileConfig.Session != nil && fileConfig.Session.NameTemplate != nil {
 		cfg.Session.NameTemplate = *fileConfig.Session.NameTemplate
 	}
 	if fileConfig.Layout != nil && fileConfig.Layout.Default != nil {
 		applyDefaultLayoutFileConfig(cfg, *fileConfig.Layout.Default)
+	}
+	if fileConfig.Herdr != nil {
+		if fileConfig.Herdr.Argv != nil {
+			if len(fileConfig.Herdr.Argv) == 0 {
+				cfg.Herdr.Argv = nil
+			} else {
+				cfg.Herdr.Argv = append([]string(nil), fileConfig.Herdr.Argv...)
+			}
+		}
+		if fileConfig.Herdr.OpenChangesPanel != nil {
+			cfg.Herdr.OpenChangesPanel = *fileConfig.Herdr.OpenChangesPanel
+		}
 	}
 }
 
@@ -282,17 +351,29 @@ func applyOverrides(cfg *Config, overrides Overrides) {
 	if overrides.GitDefaultBranch != nil {
 		cfg.Git.DefaultBranch = *overrides.GitDefaultBranch
 	}
+	if overrides.WorkspaceBackend != nil {
+		cfg.Workspace.Backend = strings.TrimSpace(*overrides.WorkspaceBackend)
+	}
 	if overrides.SessionNameTemplate != nil {
 		cfg.Session.NameTemplate = *overrides.SessionNameTemplate
 	}
 }
 
 func toConfigFile(cfg Config) configFile {
+	openChangesPanel := cfg.Herdr.OpenChangesPanel
+	herdrFile := &herdrConfigFile{
+		OpenChangesPanel: &openChangesPanel,
+	}
+	if len(cfg.Herdr.Argv) > 0 {
+		herdrFile.Argv = append([]string(nil), cfg.Herdr.Argv...)
+	}
 	return configFile{
-		Project: &projectConfigFile{Name: &cfg.Project.Name},
-		Git:     &gitConfigFile{DefaultBranch: &cfg.Git.DefaultBranch},
-		Session: &sessionConfigFile{NameTemplate: &cfg.Session.NameTemplate},
-		Layout:  &layoutConfigFile{Default: &defaultLayoutConfigFile{Panes: toPaneConfigFiles(cfg.Layout.Default.Panes)}},
+		Project:   &projectConfigFile{Name: &cfg.Project.Name},
+		Git:       &gitConfigFile{DefaultBranch: &cfg.Git.DefaultBranch},
+		Workspace: &workspaceConfigFile{Backend: &cfg.Workspace.Backend},
+		Session:   &sessionConfigFile{NameTemplate: &cfg.Session.NameTemplate},
+		Layout:    &layoutConfigFile{Default: &defaultLayoutConfigFile{Panes: toPaneConfigFiles(cfg.Layout.Default.Panes)}},
+		Herdr:     herdrFile,
 	}
 }
 

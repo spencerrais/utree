@@ -306,6 +306,10 @@ func newGitProject(t *testing.T) (string, string) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
 	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
+	t.Setenv("HERDR_APP_HOME", filepath.Join(t.TempDir(), "herdr"))
+	t.Setenv("HC_TERMINAL_ID", "")
+	t.Setenv("HC_TERMINAL_SOCKET", "")
 	projectRoot := t.TempDir()
 	mainRoot := filepath.Join(projectRoot, "main")
 	if err := os.Mkdir(mainRoot, 0o755); err != nil {

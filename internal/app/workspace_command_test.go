@@ -302,3 +302,59 @@ func TestRunListMentionsUtreeProjectRootForGitRepositoryFailure(t *testing.T) {
 	assertContains(t, stderr.String(), "list: not inside a git repository or utree project")
 	assertContains(t, stderr.String(), "git rev-parse --show-toplevel failed")
 }
+
+func TestRunWorkspaceCommandsParseBackendOverride(t *testing.T) {
+	t.Run("new", func(t *testing.T) {
+		var got workspace.NewOptions
+		app := App{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, New: NewDependencies{
+			WorkingDir: func() (string, error) { return "/repo/main", nil },
+			Plan: func(_ string, opts workspace.NewOptions) (workspace.NewPlan, error) {
+				got = opts
+				return workspace.NewPlan{}, nil
+			},
+			Execute: func(workspace.NewPlan, io.Reader, io.Writer) (bool, error) { return true, nil },
+		}}
+		if code := app.Run([]string{"new", "feature-a", "--backend", "herdr"}); code != 0 {
+			t.Fatalf("expected exit 0, got %d", code)
+		}
+		if got.BackendOverride == nil || *got.BackendOverride != "herdr" {
+			t.Fatalf("expected backend override herdr, got %+v", got.BackendOverride)
+		}
+	})
+
+	t.Run("open", func(t *testing.T) {
+		var got workspace.OpenOptions
+		app := App{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Open: OpenDependencies{
+			WorkingDir: func() (string, error) { return "/repo/main", nil },
+			Plan: func(_ string, opts workspace.OpenOptions) (workspace.OpenPlan, error) {
+				got = opts
+				return workspace.OpenPlan{}, nil
+			},
+			Execute: func(workspace.OpenPlan) error { return nil },
+		}}
+		if code := app.Run([]string{"open", "feature-a", "--backend", "tmux"}); code != 0 {
+			t.Fatalf("expected exit 0, got %d", code)
+		}
+		if got.Target != "feature-a" || got.BackendOverride == nil || *got.BackendOverride != "tmux" {
+			t.Fatalf("unexpected open options: %+v", got)
+		}
+	})
+
+	t.Run("list", func(t *testing.T) {
+		var gotBackend *string
+		app := App{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, List: ListDependencies{
+			WorkingDir: func() (string, error) { return "/repo/main", nil },
+			PlanWithOptions: func(_ string, backendOverride *string) (workspace.ListPlan, error) {
+				gotBackend = backendOverride
+				return workspace.ListPlan{}, nil
+			},
+			Render: func(workspace.ListPlan) string { return "" },
+		}}
+		if code := app.Run([]string{"list", "--backend", "herdr"}); code != 0 {
+			t.Fatalf("expected exit 0, got %d", code)
+		}
+		if gotBackend == nil || *gotBackend != "herdr" {
+			t.Fatalf("expected list backend override herdr, got %+v", gotBackend)
+		}
+	})
+}

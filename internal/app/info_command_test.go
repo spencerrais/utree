@@ -239,3 +239,62 @@ func TestRunInfoRejectsExtraArgs(t *testing.T) {
 	}
 	assertContains(t, stderr.String(), "usage: ut info")
 }
+func TestRunInfoReportsHerdrAvailabilityBackendAndActiveSpace(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+
+	app := App{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Info: InfoDependencies{
+			CheckCommand:     fakeCommandChecker(map[string]bool{"git": true, "tmux": false, "herdr-app": true}),
+			DetectProject:    func() (project.Project, error) { return project.Project{}, project.ErrNotUtreeProject },
+			TMUX:             func() string { return "" },
+			HCTerminalID:     func() string { return "t9" },
+			HCTerminalSocket: func() string { return "/run/user/1000/herdr-core/default.sock" },
+			HerdrRunning:     func() bool { return true },
+			ActiveHerdrSpace: func() (string, error) { return "utree--herdr-backend", nil },
+			ResolveBackend:   func(string) string { return "herdr" },
+			CurrentBranch:    func(string) (string, error) { return "", nil },
+			CurrentSession:   func() (string, error) { return "", nil },
+			DefaultBranch:    func(project.Project, string) (string, error) { return "", nil },
+			LoadConfig:       func(string) (LoadedConfig, error) { return LoadedConfig{WorkspaceBackend: "auto"}, nil },
+		},
+	}
+
+	exitCode := app.Run([]string{"info"})
+	if exitCode != 0 {
+		t.Fatalf("expected exit code 0, got %d; stderr %q", exitCode, stderr.String())
+	}
+	assertContains(t, stdout.String(), "herdr-app: available")
+	assertContains(t, stdout.String(), "workspace backend: herdr (configured: auto)")
+	assertContains(t, stdout.String(), "inside herdr: yes")
+	assertContains(t, stdout.String(), "herdr space: utree--herdr-backend")
+}
+func TestRunInfoSupportsBackendFlagOverride(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+
+	app := App{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Info: InfoDependencies{
+			CheckCommand:     fakeCommandChecker(map[string]bool{"git": true, "tmux": true, "herdr-app": false}),
+			DetectProject:    func() (project.Project, error) { return project.Project{}, project.ErrNotUtreeProject },
+			TMUX:             func() string { return "" },
+			HCTerminalID:     func() string { return "" },
+			HCTerminalSocket: func() string { return "" },
+			CurrentBranch:    func(string) (string, error) { return "", nil },
+			CurrentSession:   func() (string, error) { return "", nil },
+			DefaultBranch:    func(project.Project, string) (string, error) { return "", nil },
+			LoadConfig:       func(string) (LoadedConfig, error) { return LoadedConfig{WorkspaceBackend: "auto"}, nil },
+		},
+	}
+
+	exitCode := app.Run([]string{"info", "--backend", "herdr"})
+	if exitCode != 0 {
+		t.Fatalf("expected exit code 0, got %d; stderr %q", exitCode, stderr.String())
+	}
+	assertContains(t, stdout.String(), "herdr-app: unavailable")
+	assertContains(t, stdout.String(), "workspace backend: herdr (configured: herdr)")
+}

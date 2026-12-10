@@ -108,3 +108,26 @@ func TestRunRemovePropagatesDirtyRefusal(t *testing.T) {
 	assertContains(t, stderr.String(), "remove:")
 	assertContains(t, stderr.String(), "local changes")
 }
+
+func TestRunRemoveParsesBackendOverride(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	gotOptions := workspace.RemoveOptions{}
+
+	app := App{Stdout: &stdout, Stderr: &stderr, Remove: RemoveDependencies{
+		WorkingDir: func() (string, error) { return "/repo/main", nil },
+		Plan: func(_ string, options workspace.RemoveOptions) (workspace.RemovePlan, error) {
+			gotOptions = options
+			return workspace.RemovePlan{}, nil
+		},
+		Execute: func(workspace.RemovePlan, io.Reader, io.Writer) (bool, error) { return true, nil },
+	}}
+
+	exitCode := app.Run([]string{"remove", "feature-a", "--backend", "herdr"})
+	if exitCode != 0 {
+		t.Fatalf("expected exit code 0, got %d; stderr %q", exitCode, stderr.String())
+	}
+	if gotOptions.WorktreeName != "feature-a" || gotOptions.BackendOverride == nil || *gotOptions.BackendOverride != "herdr" {
+		t.Fatalf("unexpected remove options: %+v", gotOptions)
+	}
+}

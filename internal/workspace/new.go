@@ -10,6 +10,7 @@ import (
 
 	"github.com/spencerrais/utree/internal/config"
 	"github.com/spencerrais/utree/internal/git"
+	"github.com/spencerrais/utree/internal/herdr"
 	"github.com/spencerrais/utree/internal/project"
 	"github.com/spencerrais/utree/internal/tmux"
 )
@@ -20,6 +21,7 @@ type NewOptions struct {
 	BaseBranch            string
 	Detach                bool
 	DefaultBranchOverride *string
+	BackendOverride       *string
 }
 
 type NewPlan struct {
@@ -36,6 +38,7 @@ type NewPlan struct {
 	HasEnvFile                   bool
 	EnvFilePath                  string
 	EnvFileWorktreeName          string
+	Backend                      string
 	Config                       config.Config
 }
 
@@ -47,6 +50,7 @@ type NewDependencies struct {
 	Worktrees         func(dir string) ([]git.Worktree, error)
 	LocalBranchExists func(dir string, branch string) (bool, error)
 	FileExists        func(path string) (bool, error)
+	ResolveBackend    func(configured string) string
 }
 
 type NewExecutionDependencies interface {
@@ -72,7 +76,10 @@ func PlanNew(startDir string, options NewOptions, deps NewDependencies) (NewPlan
 	if err != nil {
 		return NewPlan{}, err
 	}
-	cfg, err := deps.LoadConfig(proj.Root, config.Overrides{GitDefaultBranch: options.DefaultBranchOverride})
+	cfg, err := deps.LoadConfig(proj.Root, config.Overrides{
+		GitDefaultBranch: options.DefaultBranchOverride,
+		WorkspaceBackend: options.BackendOverride,
+	})
 	if err != nil {
 		return NewPlan{}, err
 	}
@@ -118,6 +125,7 @@ func PlanNew(startDir string, options NewOptions, deps NewDependencies) (NewPlan
 		HasEnvFile:                   hasEnvFile,
 		EnvFilePath:                  envFilePath,
 		EnvFileWorktreeName:          envWorktreeName,
+		Backend:                      deps.ResolveBackend(cfg.Workspace.Backend),
 		Config:                       cfg,
 	}, nil
 }
@@ -192,12 +200,29 @@ func ExecuteNew(plan NewPlan, deps NewExecutionDependencies, confirmation io.Rea
 	if err != nil {
 		return false, err
 	}
-	exists, err := deps.HasSession(session)
-	if err != nil {
-		return false, err
-	}
-	if exists {
-		return false, fmt.Errorf("tmux session already exists: %s", session)
+
+	backend := resolvedPlanBackend(plan.Backend)
+	var herdrClient HerdrClient
+	if backend == config.BackendHerdr {
+		herdrClient, err = getHerdrClient(deps)
+		if err != nil {
+			return false, err
+		}
+		_, exists, err := herdrClient.FindSpace(session, plan.TargetPath)
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			return false, fmt.Errorf("herdr space already exists: %s", session)
+		}
+	} else {
+		exists, err := deps.HasSession(session)
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			return false, fmt.Errorf("tmux session already exists: %s", session)
+		}
 	}
 
 	if plan.UseExistingBranch {
@@ -217,6 +242,20 @@ func ExecuteNew(plan NewPlan, deps NewExecutionDependencies, confirmation io.Rea
 				return true, fmt.Errorf("worktree created at %s but .env copy failed: %w", plan.TargetPath, err)
 			}
 		}
+	}
+
+	if backend == config.BackendHerdr {
+		err := herdrClient.NewSpace(herdr.NewSpaceOptions{
+			Name:             session,
+			Folder:           plan.TargetPath,
+			Argv:             plan.Config.Herdr.Argv,
+			Focus:            !plan.Detach,
+			OpenChangesPanel: plan.Config.Herdr.OpenChangesPanel,
+		})
+		if err != nil {
+			return false, fmt.Errorf("worktree created at %s but herdr open failed: %w", plan.TargetPath, err)
+		}
+		return true, nil
 	}
 
 	if err := deps.CreateDefaultLayout(session, plan.TargetPath, plan.Config.Layout.Default); err != nil {
@@ -267,6 +306,9 @@ func withDefaultNewDependencies(deps NewDependencies) NewDependencies {
 	}
 	if deps.FileExists == nil {
 		deps.FileExists = fileExists
+	}
+	if deps.ResolveBackend == nil {
+		deps.ResolveBackend = DefaultResolveBackend
 	}
 	return deps
 }
@@ -322,7 +364,15 @@ func copyFile(source string, target string) error {
 }
 
 type DefaultNewExecutionDependencies struct {
-	TMUX func() string
+	TMUX  func() string
+	Herdr HerdrClient
+}
+
+func (d DefaultNewExecutionDependencies) HerdrClient() HerdrClient {
+	if d.Herdr != nil {
+		return d.Herdr
+	}
+	return herdr.Adapter{}
 }
 
 func (d DefaultNewExecutionDependencies) WorktreeAdd(dir string, path string, branch string) error {

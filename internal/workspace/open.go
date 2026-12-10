@@ -9,6 +9,7 @@ import (
 
 	"github.com/spencerrais/utree/internal/config"
 	"github.com/spencerrais/utree/internal/git"
+	"github.com/spencerrais/utree/internal/herdr"
 	"github.com/spencerrais/utree/internal/project"
 	"github.com/spencerrais/utree/internal/tmux"
 )
@@ -17,7 +18,8 @@ var ErrOpenTargetNotFound = errors.New("open target worktree not found")
 var ErrOpenTargetRequired = errors.New("open target is required from project root")
 
 type OpenOptions struct {
-	Target string
+	Target          string
+	BackendOverride *string
 }
 
 type OpenPlan struct {
@@ -26,13 +28,15 @@ type OpenPlan struct {
 	WorktreeName string
 	WorktreePath string
 	SessionName  string
+	Backend      string
 	Config       config.Config
 }
 
 type OpenDependencies struct {
-	DetectProject func(startDir string) (project.Project, error)
-	LoadConfig    func(projectRoot string, overrides config.Overrides) (config.Config, error)
-	Worktrees     func(dir string) ([]git.Worktree, error)
+	DetectProject  func(startDir string) (project.Project, error)
+	LoadConfig     func(projectRoot string, overrides config.Overrides) (config.Config, error)
+	Worktrees      func(dir string) ([]git.Worktree, error)
+	ResolveBackend func(configured string) string
 }
 
 type SessionDependencies interface {
@@ -57,7 +61,7 @@ func PlanOpen(startDir string, options OpenOptions, deps OpenDependencies) (Open
 	if err != nil {
 		return OpenPlan{}, err
 	}
-	cfg, err := deps.LoadConfig(proj.Root, config.Overrides{})
+	cfg, err := deps.LoadConfig(proj.Root, config.Overrides{WorkspaceBackend: options.BackendOverride})
 	if err != nil {
 		return OpenPlan{}, err
 	}
@@ -81,11 +85,32 @@ func PlanOpen(startDir string, options OpenOptions, deps OpenDependencies) (Open
 		WorktreeName: worktree.Name,
 		WorktreePath: worktree.Path,
 		SessionName:  sessionName,
+		Backend:      deps.ResolveBackend(cfg.Workspace.Backend),
 		Config:       cfg,
 	}, nil
 }
 
 func ExecuteOpen(plan OpenPlan, deps OpenExecutionDependencies) error {
+	if resolvedPlanBackend(plan.Backend) == config.BackendHerdr {
+		client, err := getHerdrClient(deps)
+		if err != nil {
+			return err
+		}
+		space, exists, err := client.FindSpace(plan.SessionName, plan.WorktreePath)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return client.SelectSpace(space.ID)
+		}
+		return client.NewSpace(herdr.NewSpaceOptions{
+			Name:             plan.SessionName,
+			Folder:           plan.WorktreePath,
+			Argv:             plan.Config.Herdr.Argv,
+			Focus:            true,
+			OpenChangesPanel: plan.Config.Herdr.OpenChangesPanel,
+		})
+	}
 	return OpenWorktreeSession(plan.SessionName, plan.WorktreePath, plan.Config.Layout.Default, deps)
 }
 
@@ -115,6 +140,9 @@ func withDefaultOpenDependencies(deps OpenDependencies) OpenDependencies {
 		deps.Worktrees = func(dir string) ([]git.Worktree, error) {
 			return git.Adapter{Dir: dir}.WorktreeList()
 		}
+	}
+	if deps.ResolveBackend == nil {
+		deps.ResolveBackend = DefaultResolveBackend
 	}
 	return deps
 }
@@ -168,7 +196,15 @@ func cleanAbs(path string) (string, error) {
 }
 
 type DefaultOpenExecutionDependencies struct {
-	TMUX func() string
+	TMUX  func() string
+	Herdr HerdrClient
+}
+
+func (d DefaultOpenExecutionDependencies) HerdrClient() HerdrClient {
+	if d.Herdr != nil {
+		return d.Herdr
+	}
+	return herdr.Adapter{}
 }
 
 func (d DefaultOpenExecutionDependencies) HasSession(session string) (bool, error) {

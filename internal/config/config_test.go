@@ -17,6 +17,15 @@ func TestDefaultConfigMatchesPRD(t *testing.T) {
 	if cfg.Git.DefaultBranch != "auto" {
 		t.Fatalf("expected git default branch auto, got %q", cfg.Git.DefaultBranch)
 	}
+	if cfg.Workspace.Backend != BackendAuto {
+		t.Fatalf("expected workspace backend auto, got %q", cfg.Workspace.Backend)
+	}
+	if len(cfg.Herdr.Argv) != 0 {
+		t.Fatalf("expected empty herdr argv, got %#v", cfg.Herdr.Argv)
+	}
+	if !cfg.Herdr.OpenChangesPanel {
+		t.Fatal("expected herdr open_changes_panel default true")
+	}
 	if cfg.Session.NameTemplate != "{project}--{worktree}--{branch}" {
 		t.Fatalf("expected session template {project}--{worktree}--{branch}, got %q", cfg.Session.NameTemplate)
 	}
@@ -345,6 +354,124 @@ func TestValidateSessionTemplateAcceptsSupportedVariablesAndLiterals(t *testing.
 				t.Fatalf("expected valid session template, got %v", err)
 			}
 		})
+	}
+}
+
+func TestLoadWorkspaceBackendAndHerdrSettings(t *testing.T) {
+	projectRoot := newProjectRoot(t)
+	userConfigPath := setUserConfigRoot(t)
+	writeFile(t, userConfigPath, `
+[workspace]
+backend = "herdr"
+
+[herdr]
+argv = ["agy"]
+open_changes_panel = true
+`)
+	writeFile(t, filepath.Join(projectRoot, ".utree", "config.toml"), `
+[herdr]
+open_changes_panel = false
+`)
+
+	cfg, err := Load(projectRoot, Overrides{})
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.Workspace.Backend != BackendHerdr {
+		t.Fatalf("expected herdr backend, got %q", cfg.Workspace.Backend)
+	}
+	wantArgv := []string{"agy"}
+	if !reflect.DeepEqual(cfg.Herdr.Argv, wantArgv) {
+		t.Fatalf("expected argv %#v, got %#v", wantArgv, cfg.Herdr.Argv)
+	}
+	if cfg.Herdr.OpenChangesPanel {
+		t.Fatal("expected project config to override open_changes_panel to false")
+	}
+}
+
+func TestLoadProjectHerdrEmptyArgvClearsUserArgv(t *testing.T) {
+	projectRoot := newProjectRoot(t)
+	userConfigPath := setUserConfigRoot(t)
+	writeFile(t, userConfigPath, `
+[herdr]
+argv = ["agy"]
+`)
+	writeFile(t, filepath.Join(projectRoot, ".utree", "config.toml"), `
+[herdr]
+argv = []
+`)
+
+	cfg, err := Load(projectRoot, Overrides{})
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if len(cfg.Herdr.Argv) != 0 {
+		t.Fatalf("expected empty argv override, got %#v", cfg.Herdr.Argv)
+	}
+}
+
+func TestLoadRejectsInvalidBackendAndHerdrArgv(t *testing.T) {
+	t.Run("invalid backend in file", func(t *testing.T) {
+		projectRoot := newProjectRoot(t)
+		writeFile(t, filepath.Join(projectRoot, ".utree", "config.toml"), "[workspace]\nbackend = \"zellij\"\n")
+		_, err := Load(projectRoot, Overrides{})
+		if err == nil || !strings.Contains(err.Error(), "workspace.backend") {
+			t.Fatalf("expected backend validation error, got %v", err)
+		}
+	})
+
+	t.Run("invalid backend override", func(t *testing.T) {
+		projectRoot := newProjectRoot(t)
+		invalid := "invalid"
+		_, err := Load(projectRoot, Overrides{WorkspaceBackend: &invalid})
+		if err == nil || !strings.Contains(err.Error(), "workspace.backend") {
+			t.Fatalf("expected backend validation error, got %v", err)
+		}
+	})
+
+	t.Run("blank herdr argv[0]", func(t *testing.T) {
+		projectRoot := newProjectRoot(t)
+		writeFile(t, filepath.Join(projectRoot, ".utree", "config.toml"), "[herdr]\nargv = [\"  \"]\n")
+		_, err := Load(projectRoot, Overrides{})
+		if err == nil || !strings.Contains(err.Error(), "herdr.argv[0]") {
+			t.Fatalf("expected herdr argv validation error, got %v", err)
+		}
+	})
+}
+
+func TestApplyWorkspaceBackendOverrideWins(t *testing.T) {
+	projectRoot := newProjectRoot(t)
+	writeFile(t, filepath.Join(projectRoot, ".utree", "config.toml"), "[workspace]\nbackend = \"tmux\"\n")
+	override := BackendHerdr
+
+	cfg, err := Load(projectRoot, Overrides{WorkspaceBackend: &override})
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.Workspace.Backend != BackendHerdr {
+		t.Fatalf("expected herdr override, got %q", cfg.Workspace.Backend)
+	}
+}
+
+func TestRenderConfigIncludesHerdrArgvWhenConfigured(t *testing.T) {
+	cfg := Default()
+	cfg.Workspace.Backend = BackendHerdr
+	cfg.Herdr.Argv = []string{"agy", "--new"}
+	cfg.Herdr.OpenChangesPanel = false
+
+	rendered, err := Render(cfg)
+	if err != nil {
+		t.Fatalf("Render returned error: %v", err)
+	}
+	projectRoot := newProjectRoot(t)
+	writeFile(t, filepath.Join(projectRoot, ".utree", "config.toml"), rendered)
+
+	loaded, err := Load(projectRoot, Overrides{})
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if !reflect.DeepEqual(loaded, cfg) {
+		t.Fatalf("expected rendered config round-trip %#v, got %#v", cfg, loaded)
 	}
 }
 

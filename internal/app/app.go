@@ -17,8 +17,8 @@ const helpText = `Usage: ut <command>
 Commands:
   adopt        mark an existing project/worktree layout as a utree project
   convert      convert a single-worktree repo into utree layout
-  new          create a sibling git worktree and open it in tmux
-  open         open a project worktree in tmux
+  new          create a sibling git worktree and open its workspace
+  open         open a project worktree workspace
   list         list project worktrees
   remove       safely remove a worktree
   config info  show config paths, precedence, and effective TOML
@@ -40,13 +40,18 @@ type App struct {
 }
 
 type InfoDependencies struct {
-	CheckCommand   func(name string) bool
-	DetectProject  func() (project.Project, error)
-	TMUX           func() string
-	CurrentSession func() (string, error)
-	CurrentBranch  func(dir string) (string, error)
-	DefaultBranch  func(project.Project, string) (string, error)
-	LoadConfig     func(projectRoot string) (LoadedConfig, error)
+	CheckCommand     func(name string) bool
+	DetectProject    func() (project.Project, error)
+	TMUX             func() string
+	HCTerminalID     func() string
+	HCTerminalSocket func() string
+	HerdrRunning     func() bool
+	ActiveHerdrSpace func() (string, error)
+	ResolveBackend   func(configured string) string
+	CurrentSession   func() (string, error)
+	CurrentBranch    func(dir string) (string, error)
+	DefaultBranch    func(project.Project, string) (string, error)
+	LoadConfig       func(projectRoot string) (LoadedConfig, error)
 }
 
 type ConvertDependencies struct {
@@ -74,9 +79,10 @@ type OpenDependencies struct {
 }
 
 type ListDependencies struct {
-	WorkingDir func() (string, error)
-	Plan       func(startDir string) (workspace.ListPlan, error)
-	Render     func(plan workspace.ListPlan) string
+	WorkingDir      func() (string, error)
+	Plan            func(startDir string) (workspace.ListPlan, error)
+	PlanWithOptions func(startDir string, backendOverride *string) (workspace.ListPlan, error)
+	Render          func(plan workspace.ListPlan) string
 }
 
 type RemoveDependencies struct {
@@ -92,11 +98,14 @@ type ConfigDependencies struct {
 	RenderConfig   func(config.Config) (string, error)
 	UserConfigPath func() (string, error)
 	FileExists     func(path string) (bool, error)
+	CheckCommand   func(name string) bool
+	ResolveBackend func(configured string) string
 }
 
 type LoadedConfig struct {
 	ProjectName         string
 	GitDefaultBranch    string
+	WorkspaceBackend    string
 	SessionNameTemplate string
 	ActiveConfig        string
 }
@@ -107,11 +116,7 @@ func (a App) Run(args []string) int {
 		return 0
 	}
 	if args[0] == "info" {
-		if len(args) != 1 {
-			fmt.Fprintln(a.Stderr, "usage: ut info")
-			return 1
-		}
-		if err := a.runInfo(); err != nil {
+		if err := a.runInfo(args[1:]); err != nil {
 			fmt.Fprintf(a.Stderr, "info: %v\n", err)
 			return 1
 		}
