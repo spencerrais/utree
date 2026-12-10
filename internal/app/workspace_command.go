@@ -33,42 +33,72 @@ func (a App) runRemove(args []string) error {
 func parseRemoveOptions(args []string) (workspace.RemoveOptions, error) {
 	var options workspace.RemoveOptions
 	positionals := []string{}
+	usage := "usage: ut remove <worktree-name> [--default-branch <branch>] [--backend <auto|tmux|herdr>]"
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--default-branch":
 			value, ok := nextFlagValue(args, &i)
 			if !ok {
-				return workspace.RemoveOptions{}, errors.New("usage: ut remove <worktree-name> [--default-branch <branch>]")
+				return workspace.RemoveOptions{}, errors.New(usage)
 			}
 			options.DefaultBranchOverride = &value
+		case "--backend":
+			value, ok := nextFlagValue(args, &i)
+			if !ok {
+				return workspace.RemoveOptions{}, errors.New(usage)
+			}
+			options.BackendOverride = &value
 		default:
 			if strings.HasPrefix(args[i], "--") {
-				return workspace.RemoveOptions{}, errors.New("usage: ut remove <worktree-name> [--default-branch <branch>]")
+				return workspace.RemoveOptions{}, errors.New(usage)
 			}
 			positionals = append(positionals, args[i])
 		}
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return workspace.RemoveOptions{}, errors.New("usage: ut remove <worktree-name> [--default-branch <branch>]")
+		return workspace.RemoveOptions{}, errors.New(usage)
 	}
 	options.WorktreeName = positionals[0]
 	return options, nil
 }
 func (a App) runList(args []string) error {
-	if len(args) != 0 {
-		return errors.New("usage: ut list")
+	backendOverride, err := parseListOptions(args)
+	if err != nil {
+		return err
 	}
 	deps := withDefaultListDependencies(a.List)
 	startDir, err := deps.WorkingDir()
 	if err != nil {
 		return err
 	}
-	plan, err := deps.Plan(startDir)
+	var plan workspace.ListPlan
+	if deps.PlanWithOptions != nil {
+		plan, err = deps.PlanWithOptions(startDir, backendOverride)
+	} else {
+		plan, err = deps.Plan(startDir)
+	}
 	if err != nil {
 		return err
 	}
 	_, err = fmt.Fprint(a.Stdout, deps.Render(plan))
 	return err
+}
+func parseListOptions(args []string) (*string, error) {
+	usage := "usage: ut list [--backend <auto|tmux|herdr>]"
+	var backendOverride *string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--backend":
+			value, ok := nextFlagValue(args, &i)
+			if !ok {
+				return nil, errors.New(usage)
+			}
+			backendOverride = &value
+		default:
+			return nil, errors.New(usage)
+		}
+	}
+	return backendOverride, nil
 }
 func (a App) runOpen(args []string) error {
 	options, err := parseOpenOptions(args)
@@ -87,13 +117,32 @@ func (a App) runOpen(args []string) error {
 	return deps.Execute(plan)
 }
 func parseOpenOptions(args []string) (workspace.OpenOptions, error) {
-	if len(args) == 0 {
-		return workspace.OpenOptions{}, nil
+	var options workspace.OpenOptions
+	positionals := []string{}
+	usage := "usage: ut open [.]|[<worktree-name>] [--backend <auto|tmux|herdr>]"
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--backend":
+			value, ok := nextFlagValue(args, &i)
+			if !ok {
+				return workspace.OpenOptions{}, errors.New(usage)
+			}
+			options.BackendOverride = &value
+		default:
+			if strings.HasPrefix(args[i], "--") {
+				return workspace.OpenOptions{}, errors.New(usage)
+			}
+			positionals = append(positionals, args[i])
+		}
 	}
-	if len(args) == 1 && strings.TrimSpace(args[0]) != "" {
-		return workspace.OpenOptions{Target: args[0]}, nil
+	if len(positionals) == 0 {
+		return options, nil
 	}
-	return workspace.OpenOptions{}, errors.New("usage: ut open [.]|[<worktree-name>]")
+	if len(positionals) == 1 && strings.TrimSpace(positionals[0]) != "" {
+		options.Target = positionals[0]
+		return options, nil
+	}
+	return workspace.OpenOptions{}, errors.New(usage)
 }
 func (a App) runNew(args []string) error {
 	options, err := parseNewOptions(args)
@@ -125,7 +174,7 @@ func (a App) runNew(args []string) error {
 func parseNewOptions(args []string) (workspace.NewOptions, error) {
 	var options workspace.NewOptions
 	positionals := []string{}
-	usage := "usage: ut new <name> [<branch-name>] [--base <base-branch>] [--default-branch <branch>] [-d|--detach]"
+	usage := "usage: ut new <name> [<branch-name>] [--base <base-branch>] [--default-branch <branch>] [--backend <auto|tmux|herdr>] [-d|--detach]"
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -143,6 +192,12 @@ func parseNewOptions(args []string) (workspace.NewOptions, error) {
 				return workspace.NewOptions{}, errors.New(usage)
 			}
 			options.DefaultBranchOverride = &value
+		case "--backend":
+			value, ok := nextFlagValue(args, &i)
+			if !ok {
+				return workspace.NewOptions{}, errors.New(usage)
+			}
+			options.BackendOverride = &value
 		default:
 			if strings.HasPrefix(args[i], "--") {
 				return workspace.NewOptions{}, errors.New(usage)
@@ -204,8 +259,8 @@ func withDefaultListDependencies(deps ListDependencies) ListDependencies {
 	if deps.WorkingDir == nil {
 		deps.WorkingDir = os.Getwd
 	}
-	if deps.Plan == nil {
-		deps.Plan = defaultPlanList
+	if deps.Plan == nil && deps.PlanWithOptions == nil {
+		deps.PlanWithOptions = defaultPlanListWithOptions
 	}
 	if deps.Render == nil {
 		deps.Render = workspace.RenderList
@@ -236,8 +291,8 @@ func defaultPlanOpen(startDir string, options workspace.OpenOptions) (workspace.
 func defaultExecuteOpen(plan workspace.OpenPlan) error {
 	return workspace.ExecuteOpen(plan, workspace.DefaultOpenExecutionDependencies{})
 }
-func defaultPlanList(startDir string) (workspace.ListPlan, error) {
-	return workspace.PlanList(startDir, workspace.ListDependencies{})
+func defaultPlanListWithOptions(startDir string, backendOverride *string) (workspace.ListPlan, error) {
+	return workspace.PlanList(startDir, workspace.ListDependencies{BackendOverride: backendOverride})
 }
 func defaultPlanRemove(startDir string, options workspace.RemoveOptions) (workspace.RemovePlan, error) {
 	return workspace.PlanRemove(startDir, options, nil)

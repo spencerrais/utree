@@ -4,13 +4,21 @@ import (
 	"errors"
 	"fmt"
 	"github.com/spencerrais/utree/internal/config"
+	"github.com/spencerrais/utree/internal/herdr"
 	"github.com/spencerrais/utree/internal/project"
+	"github.com/spencerrais/utree/internal/workspace"
 	"os"
 )
 
 func (a App) runConfig(args []string) error {
-	if len(args) != 1 || args[0] != "info" {
-		return errors.New("usage: ut config info")
+	backendOverride, err := parseConfigInfoOptions(args)
+	if err != nil {
+		return err
+	}
+	if backendOverride != nil {
+		if err := config.ValidateBackend(*backendOverride); err != nil {
+			return err
+		}
 	}
 
 	deps := withDefaultConfigDependencies(a.Config)
@@ -60,8 +68,20 @@ func (a App) runConfig(args []string) error {
 	if err != nil {
 		return err
 	}
+	if backendOverride != nil {
+		cfg.Workspace.Backend = *backendOverride
+	}
 	contents, err := deps.RenderConfig(cfg)
 	if err != nil {
+		return err
+	}
+
+	resolvedBackend := deps.ResolveBackend(cfg.Workspace.Backend)
+	herdrAvailable := deps.CheckCommand(herdr.BinaryName)
+	if _, err := fmt.Fprintf(a.Stdout, "Resolved backend: %s (configured: %s)\n", resolvedBackend, cfg.Workspace.Backend); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(a.Stdout, "herdr-app: %s\n\n", availability(herdrAvailable)); err != nil {
 		return err
 	}
 
@@ -107,5 +127,35 @@ func withDefaultConfigDependencies(deps ConfigDependencies) ConfigDependencies {
 	if deps.FileExists == nil {
 		deps.FileExists = config.FileExists
 	}
+	if deps.CheckCommand == nil {
+		deps.CheckCommand = defaultCheckCommand
+	}
+	if deps.ResolveBackend == nil {
+		deps.ResolveBackend = func(configured string) string {
+			return workspace.ResolveBackend(configured, workspace.BackendProbe{
+				CheckCommand: deps.CheckCommand,
+			})
+		}
+	}
 	return deps
+}
+func parseConfigInfoOptions(args []string) (*string, error) {
+	usage := "usage: ut config info [--backend <auto|tmux|herdr>]"
+	if len(args) == 0 || args[0] != "info" {
+		return nil, errors.New(usage)
+	}
+	var backendOverride *string
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "--backend":
+			value, ok := nextFlagValue(args, &i)
+			if !ok {
+				return nil, errors.New(usage)
+			}
+			backendOverride = &value
+		default:
+			return nil, errors.New(usage)
+		}
+	}
+	return backendOverride, nil
 }

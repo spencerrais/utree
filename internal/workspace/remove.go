@@ -9,6 +9,7 @@ import (
 
 	"github.com/spencerrais/utree/internal/config"
 	"github.com/spencerrais/utree/internal/git"
+	"github.com/spencerrais/utree/internal/herdr"
 	"github.com/spencerrais/utree/internal/project"
 	"github.com/spencerrais/utree/internal/tmux"
 )
@@ -18,6 +19,7 @@ const fallbackSessionName = "utree"
 type RemoveOptions struct {
 	WorktreeName          string
 	DefaultBranchOverride *string
+	BackendOverride       *string
 }
 
 type RemovePlan struct {
@@ -29,6 +31,7 @@ type RemovePlan struct {
 	SessionName   string
 	GitCommandDir string
 	Safety        RemovalSafety
+	Backend       string
 	Config        config.Config
 }
 
@@ -62,7 +65,10 @@ func PlanRemove(startDir string, options RemoveOptions, deps RemoveDependencies)
 	if err != nil {
 		return RemovePlan{}, err
 	}
-	cfg, err := deps.loadConfig(proj.Root, config.Overrides{GitDefaultBranch: options.DefaultBranchOverride})
+	cfg, err := deps.loadConfig(proj.Root, config.Overrides{
+		GitDefaultBranch: options.DefaultBranchOverride,
+		WorkspaceBackend: options.BackendOverride,
+	})
 	if err != nil {
 		return RemovePlan{}, err
 	}
@@ -89,6 +95,11 @@ func PlanRemove(startDir string, options RemoveOptions, deps RemoveDependencies)
 		return RemovePlan{}, fmt.Errorf("cannot remove worktree %q: associated local branch not found", worktree.Name)
 	}
 
+	resolveBackend := DefaultResolveBackend
+	if resolver, ok := deps.(interface{ ResolveBackend(string) string }); ok {
+		resolveBackend = resolver.ResolveBackend
+	}
+
 	return RemovePlan{
 		Project:       proj,
 		Worktree:      worktree,
@@ -98,6 +109,7 @@ func PlanRemove(startDir string, options RemoveOptions, deps RemoveDependencies)
 		SessionName:   sessionName,
 		GitCommandDir: removeGitCommandDir(proj, worktree, worktrees),
 		Safety:        safety,
+		Backend:       resolveBackend(cfg.Workspace.Backend),
 		Config:        cfg,
 	}, nil
 }
@@ -141,6 +153,10 @@ func ExecuteRemove(plan RemovePlan, deps RemoveExecutionDependencies, confirmati
 		}
 	}
 
+	if resolvedPlanBackend(plan.Backend) == config.BackendHerdr {
+		return executeRemoveHerdr(plan, deps, deleteUnmergedBranch)
+	}
+
 	sessionExists, err := prepareRemoveSession(plan, deps)
 	if err != nil {
 		return false, err
@@ -162,6 +178,45 @@ func ExecuteRemove(plan RemovePlan, deps RemoveExecutionDependencies, confirmati
 		}
 	}
 	return true, finishRemoveSession(plan, deps, sessionExists)
+}
+
+func executeRemoveHerdr(plan RemovePlan, deps RemoveExecutionDependencies, deleteUnmergedBranch bool) (bool, error) {
+	client, err := getHerdrClient(deps)
+	if err != nil {
+		return false, err
+	}
+	space, spaceExists, err := client.FindSpace(plan.SessionName, plan.WorktreePath)
+	if err != nil {
+		return false, err
+	}
+
+	runningInsideTarget := spaceExists && space.ContainsTerminal(getHCTerminalID(deps))
+	if spaceExists && !runningInsideTarget {
+		if err := client.CloseSpace(space.ID); err != nil {
+			return false, err
+		}
+	}
+
+	if err := deps.WorktreeRemove(plan.WorktreePath); err != nil {
+		return false, err
+	}
+
+	if plan.Safety.Kind == SafetyCleanMerged {
+		if err := deps.DeleteLocalBranch(plan.BranchName); err != nil {
+			return true, fmt.Errorf("worktree removed at %s but branch deletion failed for %s: %w", plan.WorktreePath, plan.BranchName, err)
+		}
+	} else if deleteUnmergedBranch {
+		if err := deps.ForceDeleteLocalBranch(plan.BranchName); err != nil {
+			return true, fmt.Errorf("worktree removed at %s but branch deletion failed for %s: %w", plan.WorktreePath, plan.BranchName, err)
+		}
+	}
+
+	if spaceExists && runningInsideTarget {
+		if err := client.CloseSpace(space.ID); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
 func confirmedScan(scanner *bufio.Scanner) bool {
@@ -277,10 +332,26 @@ func finishRemoveSession(plan RemovePlan, deps RemoveExecutionDependencies, sess
 }
 
 type DefaultRemoveExecutionDependencies struct {
-	Project project.Project
-	GitDir  string
-	TMUX    func() string
-	Home    func() string
+	Project  project.Project
+	GitDir   string
+	TMUX     func() string
+	Home     func() string
+	Herdr    HerdrClient
+	HCTermID func() string
+}
+
+func (d DefaultRemoveExecutionDependencies) HerdrClient() HerdrClient {
+	if d.Herdr != nil {
+		return d.Herdr
+	}
+	return herdr.Adapter{}
+}
+
+func (d DefaultRemoveExecutionDependencies) HCTerminalID() string {
+	if d.HCTermID != nil {
+		return d.HCTermID()
+	}
+	return os.Getenv("HC_TERMINAL_ID")
 }
 
 func (d DefaultRemoveExecutionDependencies) HasSession(session string) (bool, error) {

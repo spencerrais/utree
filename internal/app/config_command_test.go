@@ -113,3 +113,52 @@ func TestRunConfigRejectsInvalidArgs(t *testing.T) {
 	}
 	assertContains(t, stderr.String(), "usage: ut config info")
 }
+func TestRunConfigInfoReportsResolvedBackendAndHerdrAvailability(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+
+	app := App{Stdout: &stdout, Stderr: &stderr, Config: ConfigDependencies{
+		WorkingDir:     func() (string, error) { return "/tmp", nil },
+		DetectProject:  func(string) (project.Project, error) { return project.Project{}, project.ErrNotUtreeProject },
+		UserConfigPath: func() (string, error) { return "/home/test/.config/utree/config.toml", nil },
+		FileExists:     func(string) (bool, error) { return false, nil },
+		CheckCommand:   fakeCommandChecker(map[string]bool{"herdr-app": true}),
+		ResolveBackend: func(configured string) string {
+			if configured != config.BackendAuto {
+				return configured
+			}
+			return config.BackendHerdr
+		},
+		LoadConfig: func(string) (config.Config, error) { return config.Default(), nil },
+	}}
+
+	exitCode := app.Run([]string{"config", "info"})
+	if exitCode != 0 {
+		t.Fatalf("expected exit code 0, got %d; stderr %q", exitCode, stderr.String())
+	}
+	assertContains(t, stdout.String(), "Resolved backend: herdr (configured: auto)")
+	assertContains(t, stdout.String(), "herdr-app: available")
+	assertContains(t, stdout.String(), "[workspace]")
+	assertContains(t, stdout.String(), "[herdr]")
+}
+func TestRunConfigInfoAppliesBackendOverride(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+
+	app := App{Stdout: &stdout, Stderr: &stderr, Config: ConfigDependencies{
+		WorkingDir:     func() (string, error) { return "/tmp", nil },
+		DetectProject:  func(string) (project.Project, error) { return project.Project{}, project.ErrNotUtreeProject },
+		UserConfigPath: func() (string, error) { return "/home/test/.config/utree/config.toml", nil },
+		FileExists:     func(string) (bool, error) { return false, nil },
+		CheckCommand:   fakeCommandChecker(map[string]bool{"herdr-app": false}),
+		LoadConfig:     func(string) (config.Config, error) { return config.Default(), nil },
+	}}
+
+	exitCode := app.Run([]string{"config", "info", "--backend", "tmux"})
+	if exitCode != 0 {
+		t.Fatalf("expected exit code 0, got %d; stderr %q", exitCode, stderr.String())
+	}
+	assertContains(t, stdout.String(), "Resolved backend: tmux (configured: tmux)")
+	assertContains(t, stdout.String(), "herdr-app: unavailable")
+	assertContains(t, stdout.String(), "backend = \"tmux\"")
+}

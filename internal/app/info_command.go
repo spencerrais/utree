@@ -5,19 +5,32 @@ import (
 	"fmt"
 	"github.com/spencerrais/utree/internal/config"
 	"github.com/spencerrais/utree/internal/git"
+	"github.com/spencerrais/utree/internal/herdr"
 	"github.com/spencerrais/utree/internal/project"
 	"github.com/spencerrais/utree/internal/tmux"
+	"github.com/spencerrais/utree/internal/workspace"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
-func (a App) runInfo() error {
+func (a App) runInfo(args []string) error {
+	backendOverride, err := parseInfoOptions(args)
+	if err != nil {
+		return err
+	}
+	if backendOverride != nil {
+		if err := config.ValidateBackend(*backendOverride); err != nil {
+			return err
+		}
+	}
+
 	deps := withDefaultInfoDependencies(a.Info)
 
 	gitAvailable := deps.CheckCommand("git")
 	tmuxAvailable := deps.CheckCommand("tmux")
+	herdrAvailable := deps.CheckCommand(herdr.BinaryName)
 	fprintf := func(format string, args ...any) error {
 		_, err := fmt.Fprintf(a.Stdout, format, args...)
 		return err
@@ -27,6 +40,9 @@ func (a App) runInfo() error {
 		return err
 	}
 	if err := fprintf("tmux: %s\n", availability(tmuxAvailable)); err != nil {
+		return err
+	}
+	if err := fprintf("herdr-app: %s\n", availability(herdrAvailable)); err != nil {
 		return err
 	}
 
@@ -45,7 +61,12 @@ func (a App) runInfo() error {
 			return err
 		}
 	}
-	if err := writeInfoConfig(fprintf, deps, projectRoot); err != nil {
+	configuredBackend, err := writeInfoConfig(fprintf, deps, projectRoot, backendOverride)
+	if err != nil {
+		return err
+	}
+	resolvedBackend := deps.ResolveBackend(configuredBackend)
+	if err := fprintf("workspace backend: %s (configured: %s)\n", resolvedBackend, configuredBackend); err != nil {
 		return err
 	}
 
@@ -63,7 +84,41 @@ func (a App) runInfo() error {
 		}
 	}
 
+	insideHerdr := herdr.IsInsideHerdr(deps.HCTerminalID(), deps.HCTerminalSocket())
+	if err := fprintf("inside herdr: %s\n", yesNo(insideHerdr)); err != nil {
+		return err
+	}
+	if insideHerdr || (resolvedBackend == config.BackendHerdr && herdrAvailable) {
+		spaceName, err := deps.ActiveHerdrSpace()
+		if err == nil && strings.TrimSpace(spaceName) != "" {
+			if err := fprintf("herdr space: %s\n", strings.TrimSpace(spaceName)); err != nil {
+				return err
+			}
+		} else if insideHerdr {
+			if err := fprintf("herdr space: unavailable\n"); err != nil {
+				return err
+			}
+		}
+	}
+
 	return nil
+}
+func parseInfoOptions(args []string) (*string, error) {
+	usage := "usage: ut info [--backend <auto|tmux|herdr>]"
+	var backendOverride *string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--backend":
+			value, ok := nextFlagValue(args, &i)
+			if !ok {
+				return nil, errors.New(usage)
+			}
+			backendOverride = &value
+		default:
+			return nil, errors.New(usage)
+		}
+	}
+	return backendOverride, nil
 }
 func writeProjectInfo(fprintf func(string, ...any) error, deps InfoDependencies, proj project.Project) error {
 	if err := fprintf("utree project: yes\n"); err != nil {
@@ -103,16 +158,27 @@ func writeProjectInfo(fprintf func(string, ...any) error, deps InfoDependencies,
 	}
 	return nil
 }
-func writeInfoConfig(fprintf func(string, ...any) error, deps InfoDependencies, projectRoot string) error {
+func writeInfoConfig(fprintf func(string, ...any) error, deps InfoDependencies, projectRoot string, backendOverride *string) (string, error) {
 	loaded, err := deps.LoadConfig(projectRoot)
 	if err != nil {
-		return fprintf("active config: unavailable\n")
+		configured := config.BackendAuto
+		if backendOverride != nil {
+			configured = *backendOverride
+		}
+		return configured, fprintf("active config: unavailable\n")
 	}
 	activeConfig := strings.TrimSpace(loaded.ActiveConfig)
 	if activeConfig == "" {
 		activeConfig = "built-in defaults"
 	}
-	return fprintf("active config: %s\n", activeConfig)
+	configured := strings.TrimSpace(loaded.WorkspaceBackend)
+	if configured == "" {
+		configured = config.BackendAuto
+	}
+	if backendOverride != nil {
+		configured = *backendOverride
+	}
+	return configured, fprintf("active config: %s\n", activeConfig)
 }
 func withDefaultInfoDependencies(deps InfoDependencies) InfoDependencies {
 	if deps.CheckCommand == nil {
@@ -123,6 +189,29 @@ func withDefaultInfoDependencies(deps InfoDependencies) InfoDependencies {
 	}
 	if deps.TMUX == nil {
 		deps.TMUX = func() string { return os.Getenv("TMUX") }
+	}
+	if deps.HCTerminalID == nil {
+		deps.HCTerminalID = func() string { return os.Getenv("HC_TERMINAL_ID") }
+	}
+	if deps.HCTerminalSocket == nil {
+		deps.HCTerminalSocket = func() string { return os.Getenv("HC_TERMINAL_SOCKET") }
+	}
+	if deps.HerdrRunning == nil {
+		deps.HerdrRunning = func() bool { return herdr.Adapter{}.IsRunning() }
+	}
+	if deps.ActiveHerdrSpace == nil {
+		deps.ActiveHerdrSpace = defaultActiveHerdrSpace
+	}
+	if deps.ResolveBackend == nil {
+		deps.ResolveBackend = func(configured string) string {
+			return workspace.ResolveBackend(configured, workspace.BackendProbe{
+				CheckCommand:     deps.CheckCommand,
+				TMUX:             deps.TMUX,
+				HCTerminalID:     deps.HCTerminalID,
+				HCTerminalSocket: deps.HCTerminalSocket,
+				HerdrRunning:     deps.HerdrRunning,
+			})
+		}
 	}
 	if deps.CurrentSession == nil {
 		deps.CurrentSession = defaultCurrentTmuxSession
@@ -179,6 +268,7 @@ func defaultLoadInfoConfig(projectRoot string) (LoadedConfig, error) {
 	return LoadedConfig{
 		ProjectName:         cfg.Project.Name,
 		GitDefaultBranch:    cfg.Git.DefaultBranch,
+		WorkspaceBackend:    cfg.Workspace.Backend,
 		SessionNameTemplate: cfg.Session.NameTemplate,
 		ActiveConfig:        activeConfig,
 	}, nil
@@ -201,6 +291,13 @@ func defaultCurrentTmuxSession() (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(output)), nil
+}
+func defaultActiveHerdrSpace() (string, error) {
+	space, found, err := herdr.Adapter{}.ActiveSpace()
+	if err != nil || !found {
+		return "", err
+	}
+	return strings.TrimSpace(space.Name), nil
 }
 func availability(available bool) string {
 	if available {
