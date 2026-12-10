@@ -96,6 +96,7 @@ ut new firehose-role tg-123-firehose-role
 ut new bugfix-b --base feature-a
 ut new feature-a --detach
 ut new feature-a --backend herdr
+ut new feature-a --task "Implement the login fix"
 ```
 
 Without `--base`, new work starts from the detected default branch. 
@@ -106,6 +107,7 @@ When run from inside a worktree, the source is that worktree.
 When run from the project root, the source is the detected git worktree, then the default-branch worktree if it is checked out.
 Use `-d` or `--detach` to create the worktree and tmux session or Herdr space (`--focus false`) without switching to it.
 Use `--backend <auto|tmux|herdr>` to override the configured workspace backend for this command.
+Use `-t` or `--task <prompt>` with the `herdr` backend to pass an initial message/task to the launched agent (`herdr-app do space.new --task`).
 
 ### `ut open`
 
@@ -216,9 +218,12 @@ backend = "auto" # "auto" | "tmux" | "herdr"
 [herdr]
 argv = ["agy"]            # optional command/argv launched in new Herdr spaces
 open_changes_panel = true # auto-open the Herdr changes side panel on new spaces
+name_template = "auto"    # "auto" keeps project prefix on default branch, worktree name on feature worktrees
 ```
 
 When `workspace.backend = "auto"` (the default), `utree` uses `tmux` if you are inside a tmux session (`$TMUX` set outside Herdr), selects `herdr` if `herdr-app` is installed and an active Herdr Desktop window socket is reachable, and falls back to `tmux` otherwise. You can also force a backend per command with `--backend <auto|tmux|herdr>`.
+
+When `herdr.name_template = "auto"` (the default), Herdr spaces for the default branch keep the session template (e.g. `utree--main`), while feature worktrees use just the worktree name (e.g. `herdr-backend`). Existing Herdr spaces are matched by exact worktree folder path first so short names never collide across repositories.
 
 When `herdr.open_changes_panel = true`, creating a new Herdr space also selects and shows the `changes` side panel (`layout.select --stack panel-body --child changes` and `layout.show --id panel`).
 

@@ -21,6 +21,7 @@ const SplitHorizontal = "horizontal"
 const BackendAuto = "auto"
 const BackendTmux = "tmux"
 const BackendHerdr = "herdr"
+const DefaultHerdrNameTemplate = "auto"
 
 var sessionTemplateVariablePattern = regexp.MustCompile(`\{([^{}]+)\}`)
 
@@ -67,6 +68,7 @@ type PaneConfig struct {
 type HerdrConfig struct {
 	Argv             []string
 	OpenChangesPanel bool
+	NameTemplate     string
 }
 
 type Overrides struct {
@@ -100,6 +102,7 @@ func Default() Config {
 		},
 		Herdr: HerdrConfig{
 			OpenChangesPanel: true,
+			NameTemplate:     DefaultHerdrNameTemplate,
 		},
 	}
 }
@@ -231,6 +234,12 @@ func ValidateHerdr(herdr HerdrConfig) error {
 	if len(herdr.Argv) > 0 && strings.TrimSpace(herdr.Argv[0]) == "" {
 		return fmt.Errorf("herdr.argv[0] must not be empty")
 	}
+	template := strings.TrimSpace(herdr.NameTemplate)
+	if template != "" && template != DefaultHerdrNameTemplate {
+		if err := ValidateSessionTemplate(template); err != nil {
+			return fmt.Errorf("herdr.name_template: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -289,6 +298,7 @@ type paneConfigFile struct {
 type herdrConfigFile struct {
 	Argv             []string `toml:"argv,omitempty"`
 	OpenChangesPanel *bool    `toml:"open_changes_panel"`
+	NameTemplate     *string  `toml:"name_template,omitempty"`
 }
 
 func applyFileConfig(cfg *Config, fileConfig configFile) {
@@ -317,6 +327,9 @@ func applyFileConfig(cfg *Config, fileConfig configFile) {
 		}
 		if fileConfig.Herdr.OpenChangesPanel != nil {
 			cfg.Herdr.OpenChangesPanel = *fileConfig.Herdr.OpenChangesPanel
+		}
+		if fileConfig.Herdr.NameTemplate != nil {
+			cfg.Herdr.NameTemplate = strings.TrimSpace(*fileConfig.Herdr.NameTemplate)
 		}
 	}
 }
@@ -361,8 +374,10 @@ func applyOverrides(cfg *Config, overrides Overrides) {
 
 func toConfigFile(cfg Config) configFile {
 	openChangesPanel := cfg.Herdr.OpenChangesPanel
+	nameTemplate := cfg.Herdr.NameTemplate
 	herdrFile := &herdrConfigFile{
 		OpenChangesPanel: &openChangesPanel,
+		NameTemplate:     &nameTemplate,
 	}
 	if len(cfg.Herdr.Argv) > 0 {
 		herdrFile.Argv = append([]string(nil), cfg.Herdr.Argv...)

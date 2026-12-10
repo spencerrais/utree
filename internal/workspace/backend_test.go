@@ -83,6 +83,7 @@ func TestExecuteNewHerdrCreatesWorktreeCopiesEnvAndOpensSpace(t *testing.T) {
 		DefaultBranch:       "main",
 		CurrentBranch:       "main",
 		StartPoint:          "main",
+		Task:                "build feature a",
 		HasEnvFile:          true,
 		EnvFilePath:         "/repo/main/.env",
 		EnvFileWorktreeName: "main",
@@ -101,13 +102,54 @@ func TestExecuteNewHerdrCreatesWorktreeCopiesEnvAndOpensSpace(t *testing.T) {
 	}
 
 	wantCalls := []string{
-		"herdr-find:repo--feature-a:/repo/feature-a",
+		"herdr-find:feature-a:/repo/feature-a",
 		"git:/repo/main:/repo/feature-a:feature-a:main",
 		"copy:/repo/main/.env:/repo/feature-a/.env",
-		"herdr-new:repo--feature-a:/repo/feature-a:focus=true:panel=true:argv=agy",
+		"herdr-new:feature-a:/repo/feature-a:focus=true:panel=true:argv=agy:task=build feature a",
 	}
 	if !reflect.DeepEqual(deps.calls, wantCalls) {
 		t.Fatalf("expected calls %v, got %v", wantCalls, deps.calls)
+	}
+}
+
+func TestHerdrAutoSpaceNameKeepsPrefixForDefaultBranchAndUsesWorktreeNameForFeature(t *testing.T) {
+	cfg := config.Default()
+
+	mainName, err := renderHerdrSpaceName("/home/me/Work/utree", "auto", "main", "main", "main", cfg)
+	if err != nil {
+		t.Fatalf("renderHerdrSpaceName returned error: %v", err)
+	}
+	if mainName != "utree--main" {
+		t.Fatalf("expected default branch space name utree--main, got %q", mainName)
+	}
+
+	featureName, err := renderHerdrSpaceName("/home/me/Work/utree", "auto", "herdr-backend", "herdr-backend", "main", cfg)
+	if err != nil {
+		t.Fatalf("renderHerdrSpaceName returned error: %v", err)
+	}
+	if featureName != "herdr-backend" {
+		t.Fatalf("expected feature worktree space name herdr-backend, got %q", featureName)
+	}
+
+	// Explicit herdr.name_template overrides auto rule.
+	cfg.Herdr.NameTemplate = "{project}--{worktree}"
+	explicitName, err := renderHerdrSpaceName("/home/me/Work/utree", "auto", "herdr-backend", "herdr-backend", "main", cfg)
+	if err != nil {
+		t.Fatalf("renderHerdrSpaceName returned error: %v", err)
+	}
+	if explicitName != "utree--herdr-backend" {
+		t.Fatalf("expected explicit template utree--herdr-backend, got %q", explicitName)
+	}
+}
+
+func TestPlanNewRejectsTaskFlagOnTmuxBackend(t *testing.T) {
+	projectRoot, gitRoot := newWorkspaceProject(t, "main")
+	deps := fakePlanDeps(projectRoot, gitRoot, "main", "main")
+	deps.ResolveBackend = func(string) string { return config.BackendTmux }
+
+	_, err := PlanNew(gitRoot, NewOptions{WorktreeName: "feature-a", Task: "do thing"}, deps)
+	if err == nil || !strings.Contains(err.Error(), "--task") {
+		t.Fatalf("expected --task error under tmux backend, got %v", err)
 	}
 }
 
@@ -232,7 +274,7 @@ func TestExecuteOpenHerdrSelectsExistingSpaceOrCreatesNewSpace(t *testing.T) {
 		}
 		want := []string{
 			"herdr-find:repo--feature-a:/repo/feature-a",
-			"herdr-new:repo--feature-a:/repo/feature-a:focus=true:panel=true:argv=agy",
+			"herdr-new:repo--feature-a:/repo/feature-a:focus=true:panel=true:argv=agy:task=",
 		}
 		if !reflect.DeepEqual(client.calls, want) {
 			t.Fatalf("expected calls %v, got %v", want, client.calls)
@@ -401,7 +443,7 @@ func (f *fakeHerdrClient) FindSpace(name string, folder string) (herdr.Space, bo
 
 func (f *fakeHerdrClient) NewSpace(opts herdr.NewSpaceOptions) error {
 	f.lastNewOpts = opts
-	f.record("herdr-new:" + opts.Name + ":" + opts.Folder + ":focus=" + boolString(opts.Focus) + ":panel=" + boolString(opts.OpenChangesPanel) + ":argv=" + strings.Join(opts.Argv, ","))
+	f.record("herdr-new:" + opts.Name + ":" + opts.Folder + ":focus=" + boolString(opts.Focus) + ":panel=" + boolString(opts.OpenChangesPanel) + ":argv=" + strings.Join(opts.Argv, ",") + ":task=" + opts.Task)
 	return f.newErr
 }
 

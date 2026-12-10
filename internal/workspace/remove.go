@@ -80,10 +80,6 @@ func PlanRemove(startDir string, options RemoveOptions, deps RemoveDependencies)
 	if err != nil {
 		return RemovePlan{}, fmt.Errorf("remove target worktree not found: %s", targetName)
 	}
-	sessionName, err := tmux.RenderSessionName(proj.Root, cfg.Project.Name, worktree.Name, worktree.Branch, cfg.Session.NameTemplate)
-	if err != nil {
-		return RemovePlan{}, err
-	}
 	safety, err := deps.AssessSafety(proj, worktree, cfg, SafetyOptions{DefaultBranchOverride: options.DefaultBranchOverride})
 	if err != nil {
 		return RemovePlan{}, err
@@ -99,6 +95,17 @@ func PlanRemove(startDir string, options RemoveOptions, deps RemoveDependencies)
 	if resolver, ok := deps.(interface{ ResolveBackend(string) string }); ok {
 		resolveBackend = resolver.ResolveBackend
 	}
+	backend := resolveBackend(cfg.Workspace.Backend)
+
+	var sessionName string
+	if backend == config.BackendHerdr {
+		sessionName, err = renderHerdrSpaceName(proj.Root, cfg.Project.Name, worktree.Name, worktree.Branch, safety.DefaultBranch, cfg)
+	} else {
+		sessionName, err = tmux.RenderSessionName(proj.Root, cfg.Project.Name, worktree.Name, worktree.Branch, cfg.Session.NameTemplate)
+	}
+	if err != nil {
+		return RemovePlan{}, err
+	}
 
 	return RemovePlan{
 		Project:       proj,
@@ -109,7 +116,7 @@ func PlanRemove(startDir string, options RemoveOptions, deps RemoveDependencies)
 		SessionName:   sessionName,
 		GitCommandDir: removeGitCommandDir(proj, worktree, worktrees),
 		Safety:        safety,
-		Backend:       resolveBackend(cfg.Workspace.Backend),
+		Backend:       backend,
 		Config:        cfg,
 	}, nil
 }

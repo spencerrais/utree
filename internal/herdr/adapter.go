@@ -53,6 +53,7 @@ type NewSpaceOptions struct {
 	Name             string
 	Folder           string
 	Argv             []string
+	Task             string
 	Focus            bool
 	OpenChangesPanel bool
 }
@@ -96,18 +97,6 @@ func SocketPathForEnv(herdrAppHome string, homeDir string) string {
 }
 
 func MatchSpace(spaces []Space, name string, folder string) (Space, bool) {
-	trimmedName := strings.TrimSpace(name)
-	if trimmedName != "" {
-		for _, space := range spaces {
-			if strings.TrimSpace(space.Machine) != "" {
-				continue
-			}
-			if space.Name == trimmedName {
-				return space, true
-			}
-		}
-	}
-
 	cleanFolder := cleanComparablePath(folder)
 	if cleanFolder != "" {
 		for _, space := range spaces {
@@ -117,6 +106,23 @@ func MatchSpace(spaces []Space, name string, folder string) (Space, bool) {
 			if cleanComparablePath(space.Folder) == cleanFolder {
 				return space, true
 			}
+		}
+	}
+
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName != "" {
+		for _, space := range spaces {
+			if strings.TrimSpace(space.Machine) != "" {
+				continue
+			}
+			if space.Name != trimmedName {
+				continue
+			}
+			spaceFolder := cleanComparablePath(space.Folder)
+			if cleanFolder != "" && spaceFolder != "" && spaceFolder != cleanFolder {
+				continue
+			}
+			return space, true
 		}
 	}
 
@@ -176,6 +182,9 @@ func (a Adapter) NewSpace(opts NewSpaceOptions) error {
 			return fmt.Errorf("encode herdr argv: %w", err)
 		}
 		args = append(args, "--argv", string(encodedArgv))
+	}
+	if strings.TrimSpace(opts.Task) != "" {
+		args = append(args, "--task", opts.Task)
 	}
 	if !opts.Focus {
 		args = append(args, "--focus", "false")

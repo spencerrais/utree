@@ -32,6 +32,7 @@ type ListDependencies struct {
 	DetectProject   func(startDir string) (project.Project, error)
 	LoadConfig      func(projectRoot string, overrides config.Overrides) (config.Config, error)
 	Worktrees       func(dir string) ([]git.Worktree, error)
+	DefaultBranch   func(project.Project, string) (string, error)
 	HasSession      func(session string) (bool, error)
 	ListSpaces      func() ([]herdr.Space, error)
 	ResolveBackend  func(configured string) string
@@ -60,10 +61,16 @@ func PlanList(startDir string, deps ListDependencies) (ListPlan, error) {
 	}
 	backend := deps.ResolveBackend(cfg.Workspace.Backend)
 	var herdrSpaces []herdr.Space
+	defaultBranch := ""
 	if backend == config.BackendHerdr {
 		herdrSpaces, err = deps.ListSpaces()
 		if err != nil {
 			return ListPlan{}, err
+		}
+		if deps.DefaultBranch != nil {
+			if resolved, err := deps.DefaultBranch(proj, cfg.Git.DefaultBranch); err == nil {
+				defaultBranch = resolved
+			}
 		}
 	}
 
@@ -78,7 +85,12 @@ func PlanList(startDir string, deps ListDependencies) (ListPlan, error) {
 			continue
 		}
 
-		session, err := tmux.RenderSessionName(projectRoot, cfg.Project.Name, row.Name, row.Branch, cfg.Session.NameTemplate)
+		var session string
+		if backend == config.BackendHerdr {
+			session, err = renderHerdrSpaceName(projectRoot, cfg.Project.Name, row.Name, row.Branch, defaultBranch, cfg)
+		} else {
+			session, err = tmux.RenderSessionName(projectRoot, cfg.Project.Name, row.Name, row.Branch, cfg.Session.NameTemplate)
+		}
 		if err != nil {
 			return ListPlan{}, err
 		}
@@ -143,6 +155,11 @@ func withDefaultListDependencies(deps ListDependencies) ListDependencies {
 	if deps.Worktrees == nil {
 		deps.Worktrees = func(dir string) ([]git.Worktree, error) {
 			return git.Adapter{Dir: dir}.WorktreeList()
+		}
+	}
+	if deps.DefaultBranch == nil {
+		deps.DefaultBranch = func(proj project.Project, configDefaultBranch string) (string, error) {
+			return git.ResolveDefaultBranch(git.FallbackMode, git.DefaultBranchOptions{ConfigDefaultBranch: configDefaultBranch}, git.CommandBranchSource{Dir: proj.GitRoot})
 		}
 	}
 	if deps.HasSession == nil {

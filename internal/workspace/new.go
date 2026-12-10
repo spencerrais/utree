@@ -19,6 +19,7 @@ type NewOptions struct {
 	WorktreeName          string
 	BranchName            string
 	BaseBranch            string
+	Task                  string
 	Detach                bool
 	DefaultBranchOverride *string
 	BackendOverride       *string
@@ -32,6 +33,7 @@ type NewPlan struct {
 	DefaultBranch                string
 	CurrentBranch                string
 	StartPoint                   string
+	Task                         string
 	UseExistingBranch            bool
 	Detach                       bool
 	RequiresDefaultBranchWarning bool
@@ -111,6 +113,12 @@ func PlanNew(startDir string, options NewOptions, deps NewDependencies) (NewPlan
 		return NewPlan{}, err
 	}
 
+	backend := deps.ResolveBackend(cfg.Workspace.Backend)
+	task := strings.TrimSpace(options.Task)
+	if task != "" && resolvedPlanBackend(backend) != config.BackendHerdr {
+		return NewPlan{}, fmt.Errorf("--task is only supported with the herdr backend")
+	}
+
 	return NewPlan{
 		Project:                      proj,
 		WorktreeName:                 worktreeName,
@@ -119,13 +127,14 @@ func PlanNew(startDir string, options NewOptions, deps NewDependencies) (NewPlan
 		DefaultBranch:                defaultBranch,
 		CurrentBranch:                currentBranch,
 		StartPoint:                   startPoint,
+		Task:                         task,
 		UseExistingBranch:            useExistingBranch,
 		Detach:                       options.Detach,
 		RequiresDefaultBranchWarning: requiresWarning,
 		HasEnvFile:                   hasEnvFile,
 		EnvFilePath:                  envFilePath,
 		EnvFileWorktreeName:          envWorktreeName,
-		Backend:                      deps.ResolveBackend(cfg.Workspace.Backend),
+		Backend:                      backend,
 		Config:                       cfg,
 	}, nil
 }
@@ -196,12 +205,18 @@ func ExecuteNew(plan NewPlan, deps NewExecutionDependencies, confirmation io.Rea
 			return false, nil
 		}
 	}
-	session, err := renderNewWorktreeSession(plan)
+	backend := resolvedPlanBackend(plan.Backend)
+	var session string
+	var err error
+	if backend == config.BackendHerdr {
+		session, err = renderHerdrSpaceName(plan.Project.Root, plan.Config.Project.Name, plan.WorktreeName, plan.BranchName, plan.DefaultBranch, plan.Config)
+	} else {
+		session, err = renderNewWorktreeSession(plan)
+	}
 	if err != nil {
 		return false, err
 	}
 
-	backend := resolvedPlanBackend(plan.Backend)
 	var herdrClient HerdrClient
 	if backend == config.BackendHerdr {
 		herdrClient, err = getHerdrClient(deps)
@@ -249,6 +264,7 @@ func ExecuteNew(plan NewPlan, deps NewExecutionDependencies, confirmation io.Rea
 			Name:             session,
 			Folder:           plan.TargetPath,
 			Argv:             plan.Config.Herdr.Argv,
+			Task:             plan.Task,
 			Focus:            !plan.Detach,
 			OpenChangesPanel: plan.Config.Herdr.OpenChangesPanel,
 		})
